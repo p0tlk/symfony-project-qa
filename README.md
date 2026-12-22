@@ -212,3 +212,7 @@ Use the same report directory for a sequence of checks. Agent mode is check-only
 PHPStan, PHPCS and Psalm use JSON for failed diagnostics. The runner recognizes complete PHP CS Fixer diffs and Peck spelling reports. Other failed checks, crashes and unparsed output retain a tool-level unknown entry and log. Comparison uses the immediately preceding matching agent run, including project, target, tool commands, PHP version, package manifests and primary configs. Diagnostics match by tool, file, rule, normalized message and source-line content when available, preserving multiplicity. A changed line can appear as resolved plus new. Unknown entries remain visible with `--changes-only`. Without compatible history all findings are unknown. No check, baseline or exit code is changed by filtering. A previous run is not proof of origin. Use a fresh report directory after external changes such as environment or indirectly included configuration changes.
 
 Run `php tests/agent.php` for standalone reporting tests. The PowerShell integration suite also exercises live checks and read-only paging.
+
+## Dependency monitoring
+
+On the default branch, Dependabot checks Composer constraints in tools/ and workflow actions weekly. Updates are pull requests for review. The weekly and manual CI runs resolve the QA toolkit, check the installed PHP platform, audit Composer advisories and exercise the real fixtures. These results cover the CI resolution, not arbitrary developer installations. Inspect migration notes before accepting a new major release.
