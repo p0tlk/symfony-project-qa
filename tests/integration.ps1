@@ -163,6 +163,10 @@ final class CalculatorTest extends TestCase
         $null = Invoke-TestQa $plainRoot $launcher @('check', '--agent', '--format=json', '--limit=1') 1
         $failure = Get-Content -LiteralPath $agentOutput -Raw | ConvertFrom-Json
         Assert-Test ($failure.status -eq 'failed' -and $failure.remaining -gt 0) 'Agent paging failed.'
+        $snapshot = Get-Content -LiteralPath (Join-Path $plainRoot 'var/qa/findings.json') -Raw | ConvertFrom-Json
+        foreach ($rule in @('format', 'spelling')) {
+            Assert-Test (@($snapshot.rows | Where-Object { $_.rule -eq $rule }).Count -gt 0) "Missing structured finding: $rule"
+        }
         $before = (Get-FileHash -LiteralPath (Join-Path $plainRoot 'var/qa/report.json')).Hash
         $null = Invoke-TestQa $plainRoot $launcher @('findings', '--tool=phpstan', '--format=json') 1
         $detail = Get-Content -LiteralPath $agentOutput -Raw | ConvertFrom-Json

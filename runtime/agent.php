@@ -87,10 +87,51 @@ function qaAgentDiagnostics(string $tool, string $log, string $root): array
     return $rows;
 }
 
+/** Accept only complete reports with the expected diagnostic exit code. */
+function qaAgentTextIssues(string $tool, string $log, int $exit, string $root): array
+{
+    $rows = [];
+    $log = str_replace("\r\n", "\n", $log);
+    if ($tool === 'peck-spelling' && $exit === 1 && preg_match('/^(\d+) misspelling\(s\) found\.$/m', $log, $total)) {
+        preg_match_all('/^(.+):(\d+): (Misspelling .+)$/m', $log, $matches, PREG_SET_ORDER);
+        foreach ($matches as [, $file, $line, $message]) {
+            $rows[] = qaAgentIssue($tool, $file, (int) $line, 'spelling', $message, $root);
+        }
+        return count($rows) === (int) $total[1] ? $rows : [];
+    }
+    if ($tool !== 'php-cs-fixer' || $exit !== 8 || !preg_match('/^Found (\d+) of \d+ files? that can be fixed/m', $log, $total)) {
+        return [];
+    }
+    preg_match_all('/^ +\d+\) (.+?)\n +-+ begin diff -+\n([\s\S]*?)^ +-+ end diff -+$/m', $log, $matches, PREG_SET_ORDER);
+    if (count($matches) !== (int) $total[1]) {
+        return [];
+    }
+    foreach ($matches as [, $file, $diff]) {
+        $parts = preg_split('/^@@ -(\d+)(?:,\d+)? [+]\d+(?:,\d+)? @@.*$/m', $diff, -1, PREG_SPLIT_DELIM_CAPTURE);
+        if (count($parts) < 3) {
+            return [];
+        }
+        for ($i = 1; $i < count($parts); $i += 2) {
+            $line = (int) $parts[$i];
+            $body = ltrim($parts[$i + 1], "\n");
+            foreach (explode("\n", $body) as $text) {
+                if (!str_starts_with($text, ' ')) {
+                    break;
+                }
+                ++$line;
+            }
+            $issue = qaAgentIssue($tool, $file, $line, 'format', 'Formatting diff in php-cs-fixer.log', $root);
+            $issue['patch'] = hash('sha256', $body);
+            $rows[] = $issue;
+        }
+    }
+    return $rows;
+}
+
 /** Match a multiset, preserving repeated occurrences and tolerating shifted lines. */
 function qaAgentCompare(array $rows, ?array $before): array
 {
-    $key = static fn(array $r): string => qaAgentJson([$r['tool'], $r['file'], $r['rule'], $r['message'], $r['context'] ?? '']);
+    $key = static fn(array $r): string => qaAgentJson([$r['tool'], $r['file'], $r['rule'], $r['message'], $r['context'] ?? '', $r['patch'] ?? '']);
     $remaining = array_count_values(array_map($key, $before ?? []));
     $counts = ['new' => 0, 'existing' => 0, 'resolved' => 0, 'unknown' => 0];
     foreach ($rows as &$row) {
@@ -139,7 +180,9 @@ function qaAgentSave(array &$report, string $dir, string $scope, ?array $previou
         $tool = str_starts_with($slug, 'phpstan-and-') ? 'phpstan' : $slug;
         $path = $dir . '/' . $check['log'];
         $log = is_file($path) ? (string) file_get_contents($path) : '';
-        $issues = in_array($tool, $structured, true) ? qaAgentDiagnostics($tool, $log, $root) : [];
+        $issues = in_array($tool, $structured, true)
+            ? qaAgentDiagnostics($tool, $log, $root)
+            : qaAgentTextIssues($tool, $log, (int) $check['exitCode'], $root);
         if ($issues === [] || $check['reason'] !== null || ($tool === 'phpstan' && !empty(json_decode($log, true)['errors']))) {
             $incomplete[] = $tool;
             $excerpt = $check['reason'] ?? mb_substr(trim($log), 0, 240);
