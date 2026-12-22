@@ -3,6 +3,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/report.php';
+require __DIR__ . '/agent.php';
 require __DIR__ . '/phpstan-config.php';
 require __DIR__ . '/source-files.php';
 
@@ -14,6 +15,12 @@ Symfony / PHP quality checks
 Run from a PHP project root (Composer is optional):
   qa                       Run all checks and save reports (default: check)
   qa check                 Same as qa
+  qa check --agent         Compact results, same checks and exit status
+  qa findings              Query the last agent snapshot without running tools
+  --format=json|text       Agent output format (default text)
+  --limit=10 --offset=0    Page by occurrences (limit 1..100)
+  --changes-only           Hide confirmed existing findings, keep unknowns
+  --tool=phpstan --file=path --rule=id   Exact filters
   qa fix                   Run Rector, PHPCBF and PHP CS Fixer changes
   qa full                  Fix first, then run all checks
   qa-php                   Plain PHP checks without Composer or a framework
@@ -151,9 +158,13 @@ function qaCheck(array &$report, string $name, array $command, string $reportDir
     $slug = trim(preg_replace('/[^a-z0-9]+/', '-', strtolower($name)), '-');
     $log = $slug . '.log';
     $entry = ['name' => $name, 'status' => 'skipped', 'exitCode' => null, 'duration' => 0.0, 'command' => $command, 'log' => $log, 'reason' => $skip];
-    echo PHP_EOL . '==> ' . $name . PHP_EOL;
+    if (empty($report['agent'])) {
+        echo PHP_EOL . '==> ' . $name . PHP_EOL;
+    }
     if ($skip !== null) {
-        echo 'SKIPPED: ' . $skip . PHP_EOL;
+        if (empty($report['agent'])) {
+            echo 'SKIPPED: ' . $skip . PHP_EOL;
+        }
         qaWriteFile($reportDir . '/' . $log, $skip . PHP_EOL);
         $report['checks'][] = $entry;
         return $entry;
@@ -173,7 +184,7 @@ function qaCheck(array &$report, string $name, array $command, string $reportDir
             throw new RuntimeException('Could not start tool.');
         }
         fclose($pipes[0]);
-        $logReader = fopen($reportDir . '/' . $log, 'r');
+        $logReader = !empty($report['agent']) ? null : fopen($reportDir . '/' . $log, 'r');
         do {
             if (is_resource($logReader)) {
                 $chunk = stream_get_contents($logReader);
@@ -223,14 +234,18 @@ function qaCheck(array &$report, string $name, array $command, string $reportDir
     }
     if ($error !== null) {
         file_put_contents($reportDir . '/' . $log, "\n" . $error . "\n", FILE_APPEND);
-        echo $error . PHP_EOL;
+        if (empty($report['agent'])) {
+            echo $error . PHP_EOL;
+        }
     }
     $entry['exitCode'] = $exitCode;
     $entry['duration'] = round(microtime(true) - $start, 3);
     $entry['status'] = $error === null && in_array($exitCode, $successCodes, true) ? 'passed' : 'failed';
     $entry['reason'] = $error;
     $report['checks'][] = $entry;
-    echo strtoupper($entry['status']) . ' (exit ' . $exitCode . ', ' . $entry['duration'] . 's)' . PHP_EOL;
+    if (empty($report['agent'])) {
+        echo strtoupper($entry['status']) . ' (exit ' . $exitCode . ', ' . $entry['duration'] . 's)' . PHP_EOL;
+    }
     return $entry;
 }
 
@@ -241,30 +256,32 @@ function qaSetupFailure(array &$report, string $name, Throwable $error, string $
     $reason = $error->getMessage();
     qaWriteFile($reportDir . '/' . $log, $reason . PHP_EOL);
     $report['checks'][] = ['name' => $name, 'status' => 'failed', 'exitCode' => 2, 'duration' => 0.0, 'command' => [], 'log' => $log, 'reason' => $reason];
-    echo PHP_EOL . '==> ' . $name . PHP_EOL . $reason . PHP_EOL . 'FAILED (exit 2, setup)' . PHP_EOL;
+    if (empty($report['agent'])) {
+        echo PHP_EOL . '==> ' . $name . PHP_EOL . $reason . PHP_EOL . 'FAILED (exit 2, setup)' . PHP_EOL;
+    }
 }
 
 function qaMain(array $arguments): int
 {
-    $options = ['mode' => 'check', 'target' => null, 'report-dir' => 'var/qa', 'timeout' => 900, 'with-tests' => false, 'skip-tests' => false, 'skip-peck' => false, 'plain' => false];
+    $options = ['agent' => false, 'mode' => 'check', 'target' => null, 'report-dir' => 'var/qa', 'timeout' => 900, 'with-tests' => false, 'skip-tests' => false, 'skip-peck' => false, 'plain' => false];
     for ($i = 0; $i < count($arguments); ++$i) {
         $argument = $arguments[$i];
         if (in_array($argument, ['--help', '-h', '/?'], true)) {
             qaHelp();
             return 0;
         }
-        if (in_array($argument, ['check', 'fix', 'full'], true)) {
+        if (in_array($argument, ['check', 'fix', 'full', 'findings'], true)) {
             $options['mode'] = $argument;
             continue;
         }
         // Support the previous PowerShell runner's parameter spelling as well.
         $aliases = ['-WithTests' => '--with-tests', '-SkipTests' => '--skip-tests', '-SkipPeck' => '--skip-peck', '-Target' => '--target', '-ReportDir' => '--report-dir', '-Timeout' => '--timeout', '-Mode' => '--mode'];
         $argument = $aliases[$argument] ?? $argument;
-        if (in_array($argument, ['--with-tests', '--skip-tests', '--skip-peck', '--plain'], true)) {
+        if (in_array($argument, ['--with-tests', '--skip-tests', '--skip-peck', '--plain', '--agent', '--changes-only'], true)) {
             $options[substr($argument, 2)] = true;
             continue;
         }
-        if (preg_match('/^--(target|report-dir|timeout|mode)(?:=(.*))?$/', $argument, $match) === 1) {
+        if (preg_match('/^--(target|report-dir|timeout|mode|limit|offset|format|tool|file|rule)(?:=(.*))?$/', $argument, $match) === 1) {
             $value = $match[2] ?? ($arguments[++$i] ?? null);
             if ($value === null || $value === '' || str_starts_with($value, '--')) {
                 throw new InvalidArgumentException('Missing value for --' . $match[1]);
@@ -274,8 +291,8 @@ function qaMain(array $arguments): int
         }
         throw new InvalidArgumentException('Unknown argument: ' . $argument . '. Run qa --help.');
     }
-    if (!in_array($options['mode'], ['check', 'fix', 'full'], true)) {
-        throw new InvalidArgumentException('Mode must be check, fix or full.');
+    if (!in_array($options['mode'], ['check', 'fix', 'full', 'findings'], true)) {
+        throw new InvalidArgumentException('Mode must be check, fix, full or findings.');
     }
     if (!ctype_digit((string) $options['timeout'])) {
         throw new InvalidArgumentException('--timeout must be a nonnegative integer.');
@@ -284,6 +301,11 @@ function qaMain(array $arguments): int
         throw new InvalidArgumentException('--with-tests and --skip-tests cannot be combined.');
     }
     $root = str_replace('\\', '/', getcwd() ?: throw new RuntimeException('Cannot determine the project root.'));
+    $options = qaAgentOptions($options);
+    if ($options['mode'] === 'findings') {
+        return qaAgentRead($root, qaAbsolute($options['report-dir'], $root), $options);
+    }
+    $agent = $options['agent'];
     $settingsFile = $root . '/.qa/settings.json';
     $settings = is_file($settingsFile) ? json_decode((string) file_get_contents($settingsFile), true, 512, JSON_THROW_ON_ERROR) : [];
     if (!is_array($settings) || (isset($settings['target']) && !is_string($settings['target'])) || (isset($settings['plain']) && !is_bool($settings['plain']))) {
@@ -337,6 +359,10 @@ function qaMain(array $arguments): int
     qaMakeDirectory($reportDir . '/baselines');
     $report = ['project' => $root, 'mode' => $options['mode'], 'projectType' => $plain ? 'plain-php' : 'composer', 'startedAt' => date(DATE_ATOM), 'finishedAt' => '', 'status' => 'failed', 'checks' => []];
     $artifacts = [];
+    $previousReport = null;
+    if ($agent) {
+        $report['agent'] = true;
+    }
     try {
         // Remove only files explicitly recorded as this project's generated artifacts.
         // Never clear a user's report directory or arbitrary baseline files.
@@ -383,9 +409,13 @@ function qaMain(array $arguments): int
         $phpcs = qaFirstFile($root, ['.qa/phpcs.xml', '.phpcs.xml', '.phpcs.xml.dist', 'phpcs.xml', 'phpcs.xml.dist']) ?? __DIR__ . '/defaults/' . ($plain ? 'phpcs-plain.xml' : 'phpcs.xml');
         $peck = qaFirstFile($root, ['peck.json', '.qa/peck.json']) ?? __DIR__ . '/defaults/peck.json';
         $phpcsPaths = $plain ? ['--file-list=' . $sourceList] : [$targetAbsolute];
-        echo 'QA ' . $options['mode'] . ': ' . $root . PHP_EOL . 'Reports: ' . $reportDir . PHP_EOL;
+        if (empty($report['agent'])) {
+            echo 'QA ' . $options['mode'] . ': ' . $root . PHP_EOL . 'Reports: ' . $reportDir . PHP_EOL;
+        }
         if ($plain) {
-            echo 'Project type: plain PHP (' . count($sourceFiles) . ' source files)' . PHP_EOL;
+            if (empty($report['agent'])) {
+                echo 'Project type: plain PHP (' . count($sourceFiles) . ' source files)' . PHP_EOL;
+            }
         }
         if (in_array($options['mode'], ['fix', 'full'], true)) {
             $run('Rector fix', [...$binary('rector'), 'process', '--no-ansi', '--config=' . $rector]);
@@ -395,12 +425,12 @@ function qaMain(array $arguments): int
         }
         if (in_array($options['mode'], ['check', 'full'], true)) {
             $run('PHP CS Fixer', [...$binary('php-cs-fixer'), 'fix', '--dry-run', '--diff', '--no-ansi', '--show-progress=none', '--config=' . $fixer]);
-            $run('PHPCS', [...$binary('phpcs'), '--no-colors', '--standard=' . $phpcs, '--no-cache', ...$phpcsPaths]);
+            $run('PHPCS', [...$binary('phpcs'), '--no-colors', '--standard=' . $phpcs, '--no-cache', ...($agent ? ['--report=json', '-q'] : []), ...$phpcsPaths]);
             $run('Rector', [...$binary('rector'), 'process', '--dry-run', '--no-ansi', '--config=' . $rector]);
             try {
                 $projectStan = qaFirstFile($root, ['phpstan.neon', 'phpstan.neon.dist', 'phpstan.dist.neon']);
                 $stanConfig = qaPhpstanConfig($root, $vendorDir, $toolsVendor, $reportDir, $paths, $projectStan, $plain);
-                $stan = $run('PHPStan and ShipMonk rules and dead code', [...$binary('phpstan'), 'analyse', '--configuration=' . $stanConfig, '--no-ansi', '--no-progress', '--memory-limit=1G', '--error-format=table', '-v']);
+                $stan = $run('PHPStan and ShipMonk rules and dead code', [...$binary('phpstan'), 'analyse', '--configuration=' . $stanConfig, '--no-ansi', '--no-progress', '--memory-limit=1G', ...($agent ? ['--error-format=json'] : ['--error-format=table', '-v'])]);
                 $baselineFile = $reportDir . '/baselines/_loader.neon';
                 // A completed analysis returns 0 or 1. Crashes/config errors return other codes.
                 $baseline = $run('PHPStan baseline export', [...$binary('phpstan'), 'analyse', '--configuration=' . $stanConfig, '--no-ansi', '--no-progress', '--memory-limit=1G', '--generate-baseline=' . $baselineFile, '--allow-empty-baseline'], [0], in_array($stan['exitCode'], [0, 1], true) ? null : 'PHPStan analysis could not complete; baseline export is unavailable.');
@@ -416,7 +446,7 @@ function qaMain(array $arguments): int
             try {
                 $requirements = array_merge($composer['require'] ?? [], $composer['require-dev'] ?? []);
                 $psalm = qaFirstFile($root, ['psalm.xml', 'psalm.xml.dist', '.qa/psalm.xml']) ?? qaPsalmConfig($root, $vendorDir, $reportDir, $paths, !$plain && isset($requirements['symfony/framework-bundle']));
-                $run('Psalm', [...$binary('psalm'), '--config=' . $psalm, '--no-progress', '--monochrome', '--threads=1']);
+                $run('Psalm', [...$binary('psalm'), '--config=' . $psalm, '--no-progress', '--monochrome', '--threads=1', ...($agent ? ['--output-format=json', '--show-info=false'] : [])]);
             } catch (Throwable $exception) {
                 qaSetupFailure($report, 'Psalm configuration', $exception, $reportDir);
             }
@@ -439,14 +469,26 @@ function qaMain(array $arguments): int
     } catch (Throwable $exception) {
         $report['checks'][] = ['name' => 'QA configuration', 'status' => 'failed', 'exitCode' => 2, 'duration' => 0.0, 'command' => [], 'log' => 'qa-configuration.log', 'reason' => $exception->getMessage()];
         qaWriteFile($reportDir . '/qa-configuration.log', $exception->getMessage() . PHP_EOL);
-        fwrite(STDERR, $exception->getMessage() . PHP_EOL);
+        if (!$agent) {
+            fwrite(STDERR, $exception->getMessage() . PHP_EOL);
+        }
     } finally {
         $report['finishedAt'] = date(DATE_ATOM);
         $report['artifacts'] = $artifacts;
         $report['status'] = in_array('failed', array_column($report['checks'], 'status'), true) ? 'failed' : 'passed';
+        if ($agent) {
+            $scope = qaAgentScope($report, $targetAbsolute, $toolsVendor, $vendorDir, [
+                $fixer ?? null, $rector ?? null, $phpcs ?? null, $peck ?? null,
+                $projectStan ?? null, $stanConfig ?? null, $psalm ?? null, $testConfig ?? null,
+            ]);
+            $snapshot = qaAgentSave($report, $reportDir, $scope, is_array($previousReport) ? $previousReport : null);
+        }
         qaWriteReports($reportDir, $report);
         flock($lock, LOCK_UN);
         fclose($lock);
+    }
+    if ($agent) {
+        return qaAgentPrint($report, $snapshot, $options, $reportDir);
     }
     $statuses = array_count_values(array_column($report['checks'], 'status'));
     echo PHP_EOL . 'QA ' . strtoupper($report['status']) . ': ' . ($statuses['passed'] ?? 0) . ' passed, ' . ($statuses['failed'] ?? 0) . ' failed, ' . ($statuses['skipped'] ?? 0) . ' skipped.' . PHP_EOL;

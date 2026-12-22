@@ -194,3 +194,21 @@ composer install              # Or: composer install --working-dir=.qa/tools
 On Linux/macOS use `./qa check`, or `php .qa/runtime/qa.php check`. Install Aspell first or pass `--skip-peck`. Archive `var/qa/` as CI artifacts even when the command fails.
 
 For PhpStorm External Tools, use `powershell.exe` or `pwsh` with `-NoProfile -ExecutionPolicy Bypass -File "$ProjectFileDir$\qa.ps1" check`, working directory `$ProjectFileDir$`, console output enabled, and file synchronization enabled. Substitute `fix` or `full` for the other actions. Use the same PHP interpreter as the terminal.
+
+## Compact agent output
+
+```sh
+qa check --agent
+qa check --agent --format=json --limit=10
+qa check --agent --changes-only
+qa findings --tool=phpstan --rule=return.type
+qa findings --file=src/ReportService.php --offset=10 --limit=10 --format=json
+```
+
+Use the same report directory for a sequence of checks. Agent mode is check-only. It runs the full configured suite without streaming tool output and retains HTML, Markdown, JSON, logs and normal artifacts. The default human CLI is unchanged. Read stdout as one JSON object with `--format=json` for completed runs. Capture the process exit code and keep stderr separate. Both commands return the underlying check status (0 pass, 1 failure, 2 invalid request or setup error). A filtered view with zero matches can still fail.
+
+`qa findings` reads the last completed agent snapshot without invoking tools. Use the same `--report-dir` as the run. The report and findings.json must match and belong to this project. A subsequent human run invalidates the snapshot. Filters are exact and use the tool, rule and project-relative forward-slash path in the results. Counts describe the whole run. Total and remaining refer to filtered occurrences. Equal state/tool/rule/message combinations share a list of locations. Page by occurrence with limit 1–100 (default 10) and a zero-based offset. Check mode shortens long messages. Use findings or the named log for detail.
+
+PHPStan, PHPCS and Psalm use JSON for failed diagnostics. Other failed checks, crashes and unparsed output retain a tool-level unknown entry and log. Comparison uses the immediately preceding matching agent run, including project, target, tool commands, PHP version, package manifests and primary configs. Diagnostics match by tool, file, rule, normalized message and source-line content when available, preserving multiplicity. A changed line can appear as resolved plus new. Unknown entries remain visible with `--changes-only`. Without compatible history all findings are unknown. No check, baseline or exit code is changed by filtering. A previous run is not proof of origin. Use a fresh report directory after external changes such as environment or indirectly included configuration changes.
+
+Run `php tests/agent.php` for standalone reporting tests. The PowerShell integration suite also exercises live checks and read-only paging.

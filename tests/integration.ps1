@@ -37,6 +37,8 @@ try {
     Remove-Item Env:QA_TOOLS_VENDOR -ErrorAction SilentlyContinue
     Assert-Test (Test-Path -LiteralPath (Join-Path $env:QA_TOOLS_HOME 'vendor/autoload.php')) 'Install QA dependencies in tools/ or pass -ToolsHome before running integration checks.'
 
+    & $php (Join-Path $PSScriptRoot 'agent.php')
+    Assert-Test ($LASTEXITCODE -eq 0) 'Agent reporting tests failed.'
     $calculator = @'
 <?php
 
@@ -137,6 +139,12 @@ final class CalculatorTest extends TestCase
     $globalReport = Invoke-TestQa $plainRoot (Join-Path $globalRoot 'bin/qa.ps1') @('check') 0
     Assert-Test ($globalReport.project -eq ($plainRoot -replace '\\', '/')) 'Global launcher changed the project directory.'
 
+    $launcher = Join-Path $plainRoot 'qa.ps1'
+    $null = Invoke-TestQa $plainRoot $launcher @('check', '--agent', '--format=json') 0
+    $agentOutput = Join-Path $plainRoot 'qa-test-output.txt'
+    $pass = Get-Content -LiteralPath $agentOutput -Raw | ConvertFrom-Json
+    Assert-Test ($pass.status -eq 'passed' -and $pass.total -eq 0) 'Agent pass output invalid.'
+
     $source = Join-Path $plainRoot 'classes/Calculator.php'
     $clean = [System.IO.File]::ReadAllText($source)
     try {
@@ -151,6 +159,19 @@ final class CalculatorTest extends TestCase
         Assert-Test ($badHash -eq (Get-FileHash -LiteralPath $source).Hash) 'Failing check mode modified source.'
         Assert-Test (Test-Path -LiteralPath (Join-Path $plainRoot 'var/qa/report.html')) 'HTML report missing after failures.'
         Assert-Test (Test-Path -LiteralPath (Join-Path $plainRoot 'var/qa/summary.md')) 'Markdown report missing after failures.'
+
+        $null = Invoke-TestQa $plainRoot $launcher @('check', '--agent', '--format=json', '--limit=1') 1
+        $failure = Get-Content -LiteralPath $agentOutput -Raw | ConvertFrom-Json
+        Assert-Test ($failure.status -eq 'failed' -and $failure.remaining -gt 0) 'Agent paging failed.'
+        $before = (Get-FileHash -LiteralPath (Join-Path $plainRoot 'var/qa/report.json')).Hash
+        $null = Invoke-TestQa $plainRoot $launcher @('findings', '--tool=phpstan', '--format=json') 1
+        $detail = Get-Content -LiteralPath $agentOutput -Raw | ConvertFrom-Json
+        Assert-Test ($detail.total -gt 0 -and $detail.issues[0].rule -ne 'tool.failure') 'PHPStan extraction failed.'
+        Assert-Test ($before -eq (Get-FileHash -LiteralPath (Join-Path $plainRoot 'var/qa/report.json')).Hash) 'Query reran QA.'
+        $null = Invoke-TestQa $plainRoot $launcher @('check', '--agent', '--changes-only', '--format=json') 1
+        $delta = Get-Content -LiteralPath $agentOutput -Raw | ConvertFrom-Json
+        Assert-Test ($delta.counts.existing -gt 0 -and $delta.counts.new -eq 0) 'Repeated diagnostics changed.'
+        Assert-Test ($badHash -eq (Get-FileHash -LiteralPath $source).Hash) 'Agent mode modified source.'
     } finally { Write-QaFile $source $clean }
 
     Write-Host "Integration checks passed. Fixtures and CLI logs: $workRoot" -ForegroundColor Green
