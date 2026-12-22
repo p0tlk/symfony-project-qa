@@ -10,10 +10,15 @@ $target = getenv('QA_TARGET_PATH') ?: 'src';
 $path = preg_match('~^(?:[A-Za-z]:[/\\\\]|/)~', $target) === 1 ? $target : $root . DIRECTORY_SEPARATOR . $target;
 $cache = sys_get_temp_dir() . DIRECTORY_SEPARATOR . 'symfony-qa-rector-' . md5($root . DIRECTORY_SEPARATOR . $target);
 require_once dirname(__DIR__) . '/source-files.php';
+// The flip rule is absent in newer Rector releases. Keep the existing exclusion where available.
+$skip = [ThrowWithPreviousExceptionRector::class];
+if (class_exists(FlipTypeControlToUseExclusiveTypeRector::class)) {
+    $skip[] = FlipTypeControlToUseExclusiveTypeRector::class;
+}
 if (getenv('QA_PLAIN') === '1') {
     return RectorConfig::configure()
         ->withPaths(qaReadSourceManifest())
-        ->withSkip([FlipTypeControlToUseExclusiveTypeRector::class, ThrowWithPreviousExceptionRector::class])
+        ->withSkip($skip)
         ->withPreparedSets(deadCode: true, codeQuality: true, codingStyle: true, typeDeclarations: true, privatization: true, earlyReturn: true)
         ->withImportNames()
         ->withCache($cache . '-plain')
@@ -24,10 +29,7 @@ if (getenv('QA_PLAIN') === '1') {
 
 return RectorConfig::configure()
     ->withPaths([$path])
-    ->withSkip([
-        FlipTypeControlToUseExclusiveTypeRector::class,
-        ThrowWithPreviousExceptionRector::class,
-    ])
+    ->withSkip($skip)
     ->withComposerBased(twig: true, doctrine: true, phpunit: true, symfony: true)
     ->withPreparedSets(
         deadCode: true,
