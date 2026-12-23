@@ -9,7 +9,7 @@
         "nette/neon": "^3.4",
         "peckphp/peck": "^0.3",
         "phpstan/phpstan": "^2.3",
-        "phpunit/phpunit": "^10.5",
+        "phpunit/phpunit": "^13.5",
         "psalm/plugin-symfony": "^5.3",
         "rector/rector": "^2.7",
         "shipmonk/composer-dependency-analyser": "^1.8",
