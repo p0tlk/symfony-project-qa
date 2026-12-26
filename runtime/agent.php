@@ -35,7 +35,7 @@ function qaAgentJson(array $data): string
 /** Identify the environment independently of source changes and the requested display. */
 function qaAgentScope(array $report, string $target, string $tools, string $vendor, array $configs): string
 {
-    $root = $report['project'];
+    $root = $report['executionProject'] ?? $report['project'];
     $files = [...$configs, __FILE__, __DIR__ . '/qa.php', __DIR__ . '/phpstan-config.php',
         "$root/composer.json", "$root/composer.lock", "$root/.qa/settings.json",
         "$tools/composer/installed.json", "$vendor/composer/installed.json"];
@@ -49,7 +49,11 @@ function qaAgentScope(array $report, string $target, string $tools, string $vend
             $hashes[$file] = hash_file('sha256', $file);
         }
     }
-    return hash('sha256', serialize([$root, $target, $report['projectType'], PHP_VERSION, $checks, $hashes]));
+    $scope = [$root, $target, $report['projectType'], PHP_VERSION, $checks, $hashes];
+    if (isset($report['executionProject'])) {
+        $scope[] = [$report['project'], $report['sourceContextHash'] ?? null];
+    }
+    return hash('sha256', serialize($scope));
 }
 
 function qaAgentIssue(string $tool, string $file, int $line, string $rule, string $message, string $root): array
@@ -169,7 +173,7 @@ function qaAgentLoad(string $dir, array $report): ?array
 function qaAgentSave(array &$report, string $dir, string $scope, ?array $previous): array
 {
     $rows = [];
-    $root = $report['project'];
+    $root = $report['executionProject'] ?? $report['project'];
     $structured = ['phpcs', 'phpstan', 'psalm'];
     $incomplete = [];
     foreach ($report['checks'] as $check) {
@@ -319,7 +323,7 @@ function qaAgentPrint(array $report, array $saved, array $options, string $dir):
     return $exit;
 }
 
-function qaAgentRead(string $root, string $dir, array $options): int
+function qaAgentRead(string $root, string $dir, array $options, ?string $project = null): int
 {
     $dir = str_replace('\\', '/', realpath($dir) ?: $dir);
     $path = $dir . '/report.json';
@@ -329,7 +333,9 @@ function qaAgentRead(string $root, string $dir, array $options): int
     }
     try {
         $report = is_file($path) ? json_decode((string) file_get_contents($path), true) : null;
-        if (($report['project'] ?? null) !== $root || empty($report['finishedAt']) || !($saved = qaAgentLoad($dir, $report))) {
+        $reportProject = $report['project'] ?? null;
+        if ($reportProject !== ($project ?? $root) || ($report['executionProject'] ?? $reportProject) !== $root
+            || empty($report['finishedAt']) || !($saved = qaAgentLoad($dir, $report))) {
             throw new RuntimeException('No matching agent snapshot. Run qa check --agent first.');
         }
         return qaAgentPrint($report, $saved, $options, $dir);

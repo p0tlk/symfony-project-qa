@@ -38,6 +38,27 @@ Plain PHP applications do not need their own Composer manifest or autoloader. Co
 
 Install Aspell with `scoop install main/aspell` on Windows, `sudo apt-get install aspell aspell-en` on Debian/Ubuntu, or `brew install aspell` on macOS.
 
+## Docker checks
+
+Build the image from a trusted checkout of this repository. It includes PHP 8.4, Composer 2, the QA tools, Aspell, and the archive importer. Docker runs the checks without host PHP or PowerShell. A Composer project still needs its application dependencies available inside the project mount.
+
+```bash
+docker build --tag php-qa:local /path/to/trusted/qa
+cd /path/to/project
+mkdir -p var/qa
+docker run --rm --network none --read-only --tmpfs /tmp \
+    --cap-drop ALL --security-opt no-new-privileges \
+    --user "$(id -u):$(id -g)" \
+    --mount "type=bind,source=$PWD,target=/project,readonly" \
+    --mount "type=bind,source=$PWD/var/qa,target=/project/var/qa" \
+    --env "QA_PROJECT_IDENTITY=$PWD" \
+    php-qa:local check --agent --format=json
+```
+
+The Linux example uses your user ID so the report is writable. The image defaults to the unprivileged user `65532:65532`. The report records the host identity in `project` and the container path in `executionProject` when given `QA_PROJECT_IDENTITY`. Pass the same identity and mounts to `qa findings` through the image entrypoint to query the report.
+
+For framework source in a Docker container, stream a selected directory from `docker cp CONTAINER:/path/to/core -` to the image's `python3 -I /opt/qa/runtime/docker-source.py /framework/core` entrypoint. Mount a fresh named volume at `/framework` and use `--user 0:0` for the import helper. The accepted destinations are `/framework/core`, `/framework/application`, and `/framework/env-production`. Mount the volume read-only for QA and pass the selected directories as repeated `--external-source` flags. The importer keeps regular PHP files with fresh permissions and emits a SHA-256 digest of their paths and contents. Wrappers can pass a digest of the imported source as `QA_SOURCE_CONTEXT_HASH` so the agent comparison tracks the framework revision.
+
 ## Global installation: `qa` on PATH
 
 Clone or download the **entire repository**, then run:

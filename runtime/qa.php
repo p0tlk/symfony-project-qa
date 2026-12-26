@@ -67,6 +67,33 @@ function qaPathsOverlap(string $first, string $second): bool
     return str_starts_with($first, $second) || str_starts_with($second, $first);
 }
 
+/** Use a host project identity only for the explicit Docker report bridge. */
+function qaProjectIdentity(string $root): array
+{
+    $project = getenv('QA_PROJECT_IDENTITY');
+    $sourceContext = getenv('QA_SOURCE_CONTEXT_HASH');
+    if ($project === false && $sourceContext === false) {
+        return ['project' => $root];
+    }
+    if ($root !== '/project' || $project === false) {
+        throw new InvalidArgumentException('QA_PROJECT_IDENTITY and QA_SOURCE_CONTEXT_HASH require the /project Docker workspace and a host project identity.');
+    }
+    if (str_starts_with($project, '\\\\') || preg_match('~^[A-Za-z]:~', $project) === 1) {
+        $project = str_replace('\\', '/', $project);
+    }
+    if (preg_match('~^(?:[A-Za-z]:/|/)~', $project) !== 1 || preg_match('/[\x00-\x1F\x7F]/u', $project) !== 0) {
+        throw new InvalidArgumentException('QA_PROJECT_IDENTITY must be an absolute host path.');
+    }
+    $identity = ['project' => $project, 'executionProject' => $root];
+    if ($sourceContext !== false) {
+        if (preg_match('/^[a-f0-9]{64}$/D', $sourceContext) !== 1) {
+            throw new InvalidArgumentException('QA_SOURCE_CONTEXT_HASH must be a lowercase SHA-256 digest.');
+        }
+        $identity['sourceContextHash'] = $sourceContext;
+    }
+    return $identity;
+}
+
 /** Resolve existing ancestors even when the report directory has yet to be created. */
 function qaCanonicalPath(string $path): string
 {
@@ -386,10 +413,11 @@ function qaMain(array $arguments): int
         throw new InvalidArgumentException('--external-source supports check and full modes.');
     }
     $root = str_replace('\\', '/', getcwd() ?: throw new RuntimeException('Cannot determine the project root.'));
+    $identity = qaProjectIdentity($root);
     $options = qaAgentOptions($options);
     $externalSources = $options['external-source'] === [] ? [] : qaExternalSources($options['external-source'], qaCanonicalPath($root));
     if ($options['mode'] === 'findings') {
-        return qaAgentRead($root, qaAbsolute($options['report-dir'], $root), $options);
+        return qaAgentRead($root, qaAbsolute($options['report-dir'], $root), $options, $identity['project']);
     }
     $agent = $options['agent'];
     $settingsFile = $root . '/.qa/settings.json';
@@ -457,7 +485,7 @@ function qaMain(array $arguments): int
     }
     qaMakeDirectory($reportDir . '/config');
     qaMakeDirectory($reportDir . '/baselines');
-    $report = ['project' => $root, 'mode' => $options['mode'], 'projectType' => $plain ? 'plain-php' : 'composer', 'startedAt' => date(DATE_ATOM), 'finishedAt' => '', 'status' => 'failed', 'checks' => []];
+    $report = $identity + ['mode' => $options['mode'], 'projectType' => $plain ? 'plain-php' : 'composer', 'startedAt' => date(DATE_ATOM), 'finishedAt' => '', 'status' => 'failed', 'checks' => []];
     $artifacts = [];
     $previousReport = null;
     if ($agent) {
@@ -467,7 +495,16 @@ function qaMain(array $arguments): int
         // Remove only files explicitly recorded as this project's generated artifacts.
         // Never clear a user's report directory or arbitrary baseline files.
         $previousReport = is_file($reportDir . '/report.json') ? json_decode((string) file_get_contents($reportDir . '/report.json'), true) : null;
-        if (is_array($previousReport) && strcasecmp($previousReport['project'] ?? '', $root) === 0) {
+        $previousProject = $previousReport['project'] ?? null;
+        $previousExecution = $previousReport['executionProject'] ?? $previousProject;
+        $matchingProject = isset($identity['executionProject'])
+            ? $previousProject === $identity['project'] && $previousExecution === $root
+            : is_string($previousProject) && is_string($previousExecution)
+                && strcasecmp($previousProject, $root) === 0 && strcasecmp($previousExecution, $root) === 0;
+        if (!$matchingProject) {
+            $previousReport = null;
+        }
+        if ($previousReport !== null) {
             foreach (($previousReport['artifacts'] ?? []) as $artifact) {
                 $relative = $artifact['path'] ?? '';
                 if (!is_string($relative) || preg_match('~^(?:phpunit\.xml|baselines/[a-zA-Z0-9_.-]+\.neon)$~D', $relative) !== 1) {

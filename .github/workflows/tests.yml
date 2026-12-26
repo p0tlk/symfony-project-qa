@@ -11,6 +11,17 @@ permissions:
   contents: read
 
 jobs:
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test Docker source archive validation
+        run: python3 -m unittest discover -s tests -p test_docker_source.py
+      - name: Build QA container
+        run: docker build --tag qa-toolkit:ci .
+      - name: Verify container QA and external sources
+        run: bash tests/docker-smoke.sh qa-toolkit:ci
+
   integration:
     runs-on: ubuntu-latest
     steps:

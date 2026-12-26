@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!runtime/
+!runtime/*.php
+!runtime/docker-source.py
+!runtime/defaults/
+!runtime/defaults/*.json
+!runtime/defaults/*.php
+!runtime/defaults/*.xml
+!tools/
+!tools/composer.json

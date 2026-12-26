@@ -47,8 +47,39 @@ try {
     verifyAgent(qaAgentLoad($dir, $report) === null, 'mismatched report');
     verifyAgent(qaAgentDiagnostics('psalm', '[{"type":"Bad","file_name":"a.php","message":"bad"}]', $dir)[0]['rule'] === 'Bad', 'Psalm');
     verifyAgent(qaAgentDiagnostics('phpcs', $log([['source' => 'Sniff', 'message' => 'bad']]), $dir)[0]['rule'] === 'Sniff', 'PHPCS');
+
+    $bridge = [
+        'project' => 'D:/Host/Project',
+        'executionProject' => $dir,
+        'projectType' => 'plain-php',
+        'sourceContextHash' => str_repeat('a', 64),
+    ] + $report;
+    $bridge['checks'][0]['command'] = [];
+    $scope = qaAgentScope($bridge, $dir, $dir, $dir, []);
+    verifyAgent($scope !== qaAgentScope(['sourceContextHash' => str_repeat('b', 64)] + $bridge, $dir, $dir, $dir, []), 'framework source changes agent scope');
+    verifyAgent($scope !== qaAgentScope(['project' => 'D:/Other/Project'] + $bridge, $dir, $dir, $dir, []), 'host identity changes agent scope');
+    file_put_contents($dir . '/phpstan.log', $log([$msg]));
+    $snapshot = qaAgentSave($bridge, $dir, $scope, null);
+    verifyAgent($snapshot['rows'][0]['file'] === 'a.php' && isset($snapshot['rows'][0]['context']), 'use execution paths for findings');
+    file_put_contents($dir . '/report.json', qaAgentJson($bridge));
+    touch($dir . '/.qa-run.lock');
+    ob_start();
+    $exit = qaAgentRead($dir, $dir, ['mode' => 'findings'] + $opts, $bridge['project']);
+    $view = json_decode(ob_get_clean(), true, 512, JSON_THROW_ON_ERROR);
+    verifyAgent($exit === 1 && $view['issues'][0]['locations'] === ['a.php:1'], 'read matching host and execution report');
+    foreach ([[$dir, 'D:/Other/Project'], ['/other-execution-root', $bridge['project']]] as [$execution, $host]) {
+        try {
+            qaAgentRead($execution, $dir, $opts, $host);
+            throw new LogicException('read report for a mismatched project');
+        } catch (RuntimeException $exception) {
+            verifyAgent(str_contains($exception->getMessage(), 'No matching agent snapshot'), 'mismatched report identity diagnostic');
+        }
+    }
     echo "Agent tests passed.\n";
 } finally {
+    if (is_file($dir . '/.qa-run.lock')) {
+        unlink($dir . '/.qa-run.lock');
+    }
     foreach (glob($dir . '/*') as $path) {
         unlink($path);
     }
