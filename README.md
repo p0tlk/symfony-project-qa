@@ -102,6 +102,7 @@ qa fix                       # Rector, PHPCBF, PHP CS Fixer changes
 qa full                      # Fix, then run all checks
 qa-php full                  # The same sequence for standalone PHP
 qa --target=classes
+qa check --external-source 'D:/Sandbox/iTop/core' --external-source 'D:/Sandbox/iTop/application'
 qa --report-dir=build/qa
 qa --with-tests              # Require tests even without an auto-detected config
 qa --skip-tests
@@ -164,6 +165,8 @@ Global installations use shared defaults only when project configurations are ab
 
 PHPStan analyses the source target, Composer autoload/development paths, and `tests/`. Symfony dead-code detection reads existing `var/cache/*/*Container.xml` dumps without warming the application cache. If service construction is reported unused, generate the application's normal development cache or configure `shipmonkDeadCode.usageProviders.symfony.containerXmlPaths`. Custom magic calls can require a [custom usage provider](https://github.com/shipmonk-rnd/dead-code-detector#customization).
 
+For `check` or `full`, repeat `--external-source` with existing, readable absolute directories outside the project. Filesystem roots and paths that overlap the project, analysis paths, or report directory are rejected. Use vetted source directories, such as a framework's `core` and `application` directories. QA appends them to PHPStan's `scanDirectories` and adds them to `<extraFiles>` when generating a Psalm config. Both settings discover symbols by scanning source without executing it or adding it to the analysis target. An existing Psalm config controls its own `<extraFiles>`. QA reports when that config is active, and Psalm still reports unresolved classes. The option accepts both `--external-source DIR` and `--external-source=DIR`.
+
 Plain mode selects explicit PHP files, including root entry scripts. It excludes dependencies, generated/cache directories, symlinks, QA configs, and current/previous report folders. Generic Rector rules replace Composer/framework sets, and the default PHPCS standard allows classes without namespaces. Peck parses source without executing the application. Dependency analysis is skipped. PHPUnit runs when `phpunit.xml`, `phpunit.xml.dist`, or `bin/phpunit` is present, using the project binary when available and the QA tools' PHPUnit otherwise. PHP CS Fixer may print an informational warning about the missing Composer PHP requirement; this does not fail checks.
 
 Set `QA_TOOLS_HOME` to a tools installation containing `vendor/`, or `QA_TOOLS_VENDOR` to an explicit vendor directory. These are optional; the runner discovers project and installed tool dependencies automatically. `QA_PHP` selects a PHP executable. Project custom Composer `vendor-dir` settings are supported.
@@ -178,7 +181,7 @@ composer install --working-dir=tools
 php .\tests\check-compatibility.php
 ```
 
-Set `QA_TOOLS_HOME` when testing with another installation, or pass `-ToolsHome` to the integration script. Test fixtures and logs are retained in ignored `tests/work/` and `tests/results/` directories. Integration checks cover both project types, paths with spaces, configured tests, generated output exclusions, source preservation, deliberate failures, per-identifier baselines, and continued reporting after errors.
+Set `QA_TOOLS_HOME` when testing with another installation, or pass `-ToolsHome` to the integration script. Test fixtures and logs are retained in ignored `tests/work/` and `tests/results/` directories. Integration checks cover both project types, paths with spaces, configured tests, generated output exclusions, source preservation, external symbol discovery, deliberate failures, per-identifier baselines, and continued reporting after errors.
 
 On Windows the installers call Composer's sibling `composer.phar` directly to preserve version constraints through native arguments. Set `QA_COMPOSER_PHAR` if using a custom Composer batch launcher without that sibling file; the formatter test also accepts this path.
 

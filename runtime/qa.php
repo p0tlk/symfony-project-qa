@@ -26,6 +26,7 @@ Run from a PHP project root (Composer is optional):
   qa-php                   Plain PHP checks without Composer or a framework
   qa --plain               Explicit plain PHP mode; auto-detected without Composer
   qa --target=app          Source directory (Composer: src/app; plain PHP: .)
+  --external-source DIR    Scan a vetted absolute directory for symbols (repeatable, check/full)
   qa --with-tests          Require PHPUnit; otherwise run it when configured
   qa --skip-tests          Skip PHPUnit
   qa --skip-peck           Skip spelling checks
@@ -39,6 +40,8 @@ Every check runs even when an earlier check fails. Exit: 0 passed, 1 failed,
 PHPStan always includes ShipMonk rules and dead-code detection, analysing source
 and tests. It exports a baseline split by identifier into the report directory;
 that export is never included in the project's analysis configuration.
+External directories are for PHPStan and generated Psalm symbol discovery.
+Projects with a Psalm config specify their own <extraFiles>.
 Plain mode scans PHP files including root scripts, excludes dependencies/caches/
 reports, uses generic Rector rules and skips Composer dependency analysis.
 
@@ -51,6 +54,74 @@ function qaAbsolute(string $path, string $root): string
 {
     $path = str_replace('\\', '/', $path);
     return preg_match('~^(?:[A-Za-z]:/|/)~', $path) === 1 ? $path : $root . '/' . $path;
+}
+
+function qaPathsOverlap(string $first, string $second): bool
+{
+    $first = rtrim($first, '/') . '/';
+    $second = rtrim($second, '/') . '/';
+    if (in_array(PHP_OS_FAMILY, ['Windows', 'Darwin'], true)) {
+        $first = strtolower($first);
+        $second = strtolower($second);
+    }
+    return str_starts_with($first, $second) || str_starts_with($second, $first);
+}
+
+/** Resolve existing ancestors even when the report directory has yet to be created. */
+function qaCanonicalPath(string $path): string
+{
+    $missing = [];
+    while (($real = realpath($path)) === false) {
+        $parent = dirname($path);
+        if ($parent === $path) {
+            break;
+        }
+        $missing[] = basename($path);
+        $path = $parent;
+    }
+    $path = str_replace('\\', '/', $real ?: $path);
+    foreach (array_reverse($missing) as $component) {
+        $path = match ($component) {
+            '.' => $path,
+            '..' => dirname($path),
+            default => rtrim($path, '/') . '/' . $component,
+        };
+    }
+    return $path;
+}
+
+/**
+ * @param list<string> $paths
+ * @return list<string>
+ */
+function qaExternalSources(array $paths, string $root): array
+{
+    $windows = PHP_OS_FAMILY === 'Windows';
+    $directories = [];
+    foreach ($paths as $path) {
+        $absolute = $windows
+            ? preg_match('~^(?:[A-Za-z]:/|//(?![?.]/)[^/]+/[^/]+(?:/|$))~', str_replace('\\', '/', $path)) === 1
+            : str_starts_with($path, '/');
+        if (!$absolute) {
+            throw new InvalidArgumentException('--external-source requires an absolute directory: ' . $path);
+        }
+        $real = realpath($path);
+        if ($real === false || !is_dir($real) || !is_readable($real)) {
+            throw new InvalidArgumentException('--external-source directory is missing or unreadable: ' . $path);
+        }
+        $directory = rtrim($windows ? str_replace('\\', '/', $real) : $real, '/');
+        if ($directory === '' || ($windows && preg_match('~^(?:[A-Za-z]:|//[^/]+/[^/]+)$~D', $directory) === 1)) {
+            throw new InvalidArgumentException('--external-source requires a subdirectory, not a filesystem root: ' . $path);
+        }
+        if (strpbrk($directory, '\\*?[]') !== false || preg_match('/[\x00-\x1F]/u', $directory) !== 0) {
+            throw new InvalidArgumentException('--external-source directory cannot be represented literally in analyzer configuration: ' . $path);
+        }
+        if (qaPathsOverlap($directory, $root)) {
+            throw new InvalidArgumentException('--external-source overlaps the project directory: ' . $path);
+        }
+        $directories[$windows ? strtolower($directory) : $directory] = $directory;
+    }
+    return array_values($directories);
 }
 
 function qaFirstFile(string $root, array $names): ?string
@@ -129,7 +200,7 @@ function qaToolsVendor(string $root, string $projectVendor): string
     throw new RuntimeException('QA dependencies are missing. Run the installer, composer install, or set QA_TOOLS_HOME to an installed tools directory.');
 }
 
-function qaPsalmConfig(string $root, string $vendorDir, string $reportDir, array $paths, bool $symfony): string
+function qaPsalmConfig(string $root, string $vendorDir, string $reportDir, array $paths, bool $symfony, array $externalSources): string
 {
     $escape = static fn(string $value): string => htmlspecialchars($value, ENT_QUOTES | ENT_XML1, 'UTF-8');
     $xml = '<?xml version="1.0"?>' . "\n"
@@ -144,6 +215,13 @@ function qaPsalmConfig(string $root, string $vendorDir, string $reportDir, array
         $xml .= '        <ignoreFiles><directory name="' . $escape($vendorDir) . '" /></ignoreFiles>' . "\n";
     }
     $xml .= "    </projectFiles>\n";
+    if ($externalSources !== []) {
+        $xml .= "    <extraFiles>\n";
+        foreach ($externalSources as $directory) {
+            $xml .= '        <directory name="' . $escape($directory) . '" />' . "\n";
+        }
+        $xml .= "    </extraFiles>\n";
+    }
     if ($symfony) {
         $xml .= '    <plugins><pluginClass class="Psalm\SymfonyPsalmPlugin\Plugin" /></plugins>' . "\n";
     }
@@ -263,7 +341,7 @@ function qaSetupFailure(array &$report, string $name, Throwable $error, string $
 
 function qaMain(array $arguments): int
 {
-    $options = ['agent' => false, 'mode' => 'check', 'target' => null, 'report-dir' => 'var/qa', 'timeout' => 900, 'with-tests' => false, 'skip-tests' => false, 'skip-peck' => false, 'plain' => false];
+    $options = ['agent' => false, 'mode' => 'check', 'target' => null, 'external-source' => [], 'report-dir' => 'var/qa', 'timeout' => 900, 'with-tests' => false, 'skip-tests' => false, 'skip-peck' => false, 'plain' => false];
     for ($i = 0; $i < count($arguments); ++$i) {
         $argument = $arguments[$i];
         if (in_array($argument, ['--help', '-h', '/?'], true)) {
@@ -281,12 +359,16 @@ function qaMain(array $arguments): int
             $options[substr($argument, 2)] = true;
             continue;
         }
-        if (preg_match('/^--(target|report-dir|timeout|mode|limit|offset|format|tool|file|rule)(?:=(.*))?$/', $argument, $match) === 1) {
+        if (preg_match('/^--(target|external-source|report-dir|timeout|mode|limit|offset|format|tool|file|rule)(?:=(.*))?$/', $argument, $match) === 1) {
             $value = $match[2] ?? ($arguments[++$i] ?? null);
             if ($value === null || $value === '' || str_starts_with($value, '--')) {
                 throw new InvalidArgumentException('Missing value for --' . $match[1]);
             }
-            $options[$match[1]] = $value;
+            if ($match[1] === 'external-source') {
+                $options['external-source'][] = $value;
+            } else {
+                $options[$match[1]] = $value;
+            }
             continue;
         }
         throw new InvalidArgumentException('Unknown argument: ' . $argument . '. Run qa --help.');
@@ -300,8 +382,12 @@ function qaMain(array $arguments): int
     if ($options['with-tests'] && $options['skip-tests']) {
         throw new InvalidArgumentException('--with-tests and --skip-tests cannot be combined.');
     }
+    if ($options['external-source'] !== [] && !in_array($options['mode'], ['check', 'full'], true)) {
+        throw new InvalidArgumentException('--external-source supports check and full modes.');
+    }
     $root = str_replace('\\', '/', getcwd() ?: throw new RuntimeException('Cannot determine the project root.'));
     $options = qaAgentOptions($options);
+    $externalSources = $options['external-source'] === [] ? [] : qaExternalSources($options['external-source'], qaCanonicalPath($root));
     if ($options['mode'] === 'findings') {
         return qaAgentRead($root, qaAbsolute($options['report-dir'], $root), $options);
     }
@@ -342,6 +428,20 @@ function qaMain(array $arguments): int
         $paths = array_values(array_unique([...$paths, $root . '/tests']));
     }
     $reportDir = rtrim(qaAbsolute((string) $options['report-dir'], $root), '/');
+    if ($externalSources !== []) {
+        $analysisPaths = array_map('qaCanonicalPath', $paths);
+        $canonicalReportDir = qaCanonicalPath($reportDir);
+        foreach ($externalSources as $directory) {
+            if (qaPathsOverlap($directory, $reportDir) || qaPathsOverlap($directory, $canonicalReportDir)) {
+                throw new InvalidArgumentException('--external-source overlaps the report directory: ' . $directory);
+            }
+            foreach ($analysisPaths as $path) {
+                if (qaPathsOverlap($directory, $path)) {
+                    throw new InvalidArgumentException('--external-source overlaps an analysis path: ' . $directory);
+                }
+            }
+        }
+    }
     $sourceFiles = $plain ? qaPlainFiles([$targetAbsolute], $reportDir) : [];
     if ($plain) {
         if ($sourceFiles === []) {
@@ -429,7 +529,7 @@ function qaMain(array $arguments): int
             $run('Rector', [...$binary('rector'), 'process', '--dry-run', '--no-ansi', '--config=' . $rector]);
             try {
                 $projectStan = qaFirstFile($root, ['phpstan.neon', 'phpstan.neon.dist', 'phpstan.dist.neon']);
-                $stanConfig = qaPhpstanConfig($root, $vendorDir, $toolsVendor, $reportDir, $paths, $projectStan, $plain);
+                $stanConfig = qaPhpstanConfig($root, $vendorDir, $toolsVendor, $reportDir, $paths, $projectStan, $plain, $externalSources);
                 $stan = $run('PHPStan and ShipMonk rules and dead code', [...$binary('phpstan'), 'analyse', '--configuration=' . $stanConfig, '--no-ansi', '--no-progress', '--memory-limit=1G', ...($agent ? ['--error-format=json'] : ['--error-format=table', '-v'])]);
                 $baselineFile = $reportDir . '/baselines/_loader.neon';
                 // A completed analysis returns 0 or 1. Crashes/config errors return other codes.
@@ -445,7 +545,12 @@ function qaMain(array $arguments): int
             }
             try {
                 $requirements = array_merge($composer['require'] ?? [], $composer['require-dev'] ?? []);
-                $psalm = qaFirstFile($root, ['psalm.xml', 'psalm.xml.dist', '.qa/psalm.xml']) ?? qaPsalmConfig($root, $vendorDir, $reportDir, $paths, !$plain && isset($requirements['symfony/framework-bundle']));
+                $psalm = qaFirstFile($root, ['psalm.xml', 'psalm.xml.dist', '.qa/psalm.xml']);
+                if ($psalm === null) {
+                    $psalm = qaPsalmConfig($root, $vendorDir, $reportDir, $paths, !$plain && isset($requirements['symfony/framework-bundle']), $externalSources);
+                } elseif ($externalSources !== []) {
+                    fwrite(STDERR, 'QA: Psalm uses the project configuration at ' . $psalm . '. Use its <extraFiles> for external symbol discovery.' . PHP_EOL);
+                }
                 $run('Psalm', [...$binary('psalm'), '--config=' . $psalm, '--no-progress', '--monochrome', '--threads=1', ...($agent ? ['--output-format=json', '--show-info=false'] : [])]);
             } catch (Throwable $exception) {
                 qaSetupFailure($report, 'Psalm configuration', $exception, $reportDir);

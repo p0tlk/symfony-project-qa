@@ -178,6 +178,86 @@ final class CalculatorTest extends TestCase
         Assert-Test ($badHash -eq (Get-FileHash -LiteralPath $source).Hash) 'Agent mode modified source.'
     } finally { Write-QaFile $source $clean }
 
+    $externalRoot = Join-Path $workRoot 'framework source with spaces'
+    $secondExternalRoot = Join-Path $workRoot 'additional framework source'
+    $configuredRoot = Join-Path $workRoot 'configured framework source'
+    $externalFixture = @'
+<?php
+
+declare(strict_types=1);
+
+file_put_contents(__DIR__ . '/external-source-was-executed.txt', 'External source executed');
+
+final class ExternalCounter
+{
+    public function value(): int
+    {
+        return 'external code would fail analysis';
+    }
+}
+'@
+    Write-QaFile (Join-Path $externalRoot 'ExternalCounter.php') ($externalFixture + "`n")
+    Write-QaFile (Join-Path $secondExternalRoot 'ExternalReader.php') (($externalFixture -replace 'ExternalCounter', 'ExternalReader') + "`n")
+    Write-QaFile (Join-Path $configuredRoot 'ConfiguredReader.php') (($externalFixture -replace 'ExternalCounter', 'ConfiguredReader') + "`n")
+    $projectStan = Join-Path $plainRoot 'phpstan.neon'
+    Write-QaFile $projectStan "parameters:`n    level: 8`n    scanDirectories:`n        - '../configured framework source'`n"
+    $projectStanHash = (Get-FileHash -LiteralPath $projectStan).Hash
+    Write-QaFile (Join-Path $plainRoot 'classes/ExternalConsumer.php') (@'
+<?php
+
+declare(strict_types=1);
+
+final class ExternalConsumer
+{
+    public function read(ExternalCounter $counter, ExternalReader $reader, GenuinelyMissingReader $missing): int
+    {
+        return $counter->value() + $reader->value() + $missing->value();
+    }
+
+    public function readConfigured(ConfiguredReader $reader): int
+    {
+        return $reader->value();
+    }
+}
+'@ + "`n")
+    $externalArgs = @('check', '--agent', '--format=json', '--external-source', $externalRoot, "--external-source=$secondExternalRoot")
+    $externalReport = Invoke-TestQa $plainRoot $launcher $externalArgs 1
+    $externalFindings = Get-Content -LiteralPath (Join-Path $plainRoot 'var/qa/findings.json') -Raw | ConvertFrom-Json
+    foreach ($tool in @('phpstan', 'psalm')) {
+        $diagnostics = @($externalFindings.rows | Where-Object { $_.tool -eq $tool })
+        Assert-Test (@($diagnostics | Where-Object { $_.message -like '*GenuinelyMissingReader*' }).Count -gt 0) "$tool did not report the genuinely missing class."
+        Assert-Test (@($diagnostics | Where-Object { $_.message -match 'ExternalCounter|\bExternalReader\b' }).Count -eq 0) "$tool did not resolve both external classes."
+    }
+    Assert-Test (@($externalFindings.rows | Where-Object { $_.tool -eq 'phpstan' -and $_.message -like '*ConfiguredReader*' }).Count -eq 0) 'PHPStan lost the project scanDirectories.'
+    Assert-Test (@($externalFindings.rows | Where-Object { $_.file -match '/(?:ExternalCounter|ExternalReader|ConfiguredReader)\.php$' }).Count -eq 0) 'External fixture appeared in analysis results.'
+    Assert-Test ($externalReport.status -eq 'failed') 'External symbol discovery changed the QA gate status.'
+    Assert-Test ($projectStanHash -eq (Get-FileHash -LiteralPath $projectStan).Hash) 'QA modified the project PHPStan configuration.'
+    foreach ($root in @($externalRoot, $secondExternalRoot, $configuredRoot)) {
+        Assert-Test (-not (Test-Path -LiteralPath (Join-Path $root 'external-source-was-executed.txt'))) 'QA executed external source.'
+    }
+
+    $validationCases = @(
+        @{ Path = 'relative/source'; Message = 'requires an absolute directory' }
+        @{ Path = (Join-Path $workRoot 'missing external source'); Message = 'missing or unreadable' }
+        @{ Path = (Join-Path $externalRoot 'ExternalCounter.php'); Message = 'missing or unreadable' }
+        @{ Path = [System.IO.Path]::GetPathRoot($workRoot); Message = 'filesystem root' }
+        @{ Path = (Join-Path $plainRoot 'classes'); Message = 'overlaps the project directory' }
+        @{ Path = $workRoot; Message = 'overlaps the project directory' }
+    )
+    Push-Location -LiteralPath $plainRoot
+    try {
+        foreach ($case in $validationCases) {
+            $diagnostic = & $php (Join-Path $plainRoot '.qa/runtime/qa.php') check --external-source $case.Path 2>&1
+            Assert-Test ($LASTEXITCODE -eq 2 -and "$diagnostic" -like ('*' + $case.Message + '*')) "Unexpected external-source validation for $($case.Path): $diagnostic"
+        }
+        $externalReportDir = Join-Path $externalRoot 'new report directory'
+        $diagnostic = & $php (Join-Path $plainRoot '.qa/runtime/qa.php') check --external-source $externalRoot --report-dir $externalReportDir 2>&1
+        Assert-Test ($LASTEXITCODE -eq 2 -and "$diagnostic" -like '*overlaps the report directory*') "External report directory was accepted: $diagnostic"
+        Assert-Test (-not (Test-Path -LiteralPath $externalReportDir)) 'QA created a report directory inside external source.'
+        $diagnostic = & $php (Join-Path $plainRoot '.qa/runtime/qa.php') check --external-source $externalRoot --target $externalRoot 2>&1
+        Assert-Test ($LASTEXITCODE -eq 2 -and "$diagnostic" -like '*overlaps an analysis path*') "External analysis target was accepted: $diagnostic"
+    } finally { Pop-Location }
+
     Write-Host "Integration checks passed. Fixtures and CLI logs: $workRoot" -ForegroundColor Green
 } finally {
     $env:QA_TOOLS_HOME = $originalToolsHome

@@ -13,6 +13,7 @@ function qaPhpstanConfig(
     array $analysisPaths,
     ?string $projectConfig,
     bool $plain = false,
+    array $externalSources = [],
 ): string {
     $root = qaPhpstanPath($root);
     $vendorDir = qaPhpstanPath($vendorDir);
@@ -116,6 +117,10 @@ function qaPhpstanConfig(
         'tmpDir' => $reportDir . '/cache/phpstan',
         'shipmonkDeadCode' => ['usageProviders' => $providers],
     ];
+    if ($externalSources !== []) {
+        // A regular list key appends to the scan directories in included configs.
+        $parameters['scanDirectories'] = array_map(static fn (string $path): string => str_replace('%', '%%', $path), $externalSources);
+    }
     if ($projectConfig === null) {
         $parameters['level'] = 8;
     }
